@@ -1,8 +1,11 @@
 import os
+import json
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+from urllib.request import Request
 
 import rag
 
@@ -87,6 +90,54 @@ class RAGTests(unittest.TestCase):
                 with patch.object(rag, "api_json", return_value={"choices": [{"message": {"content": "Edge Pack provides three installation methods."}}]}):
                     answer = rag.generate_answer("Which methods?", sources)
         self.assertIn("Sources: [S1]", answer)
+
+    def test_cloud_provider_sends_retrieved_context_with_bearer_auth(self) -> None:
+        sources = [{
+            "title": "Install",
+            "citation": "https://example.test/install#L1-L5",
+            "version": "commit abc",
+            "content": "Edge Pack has TUI, CLI, and APT installation methods.",
+        }]
+        opener = unittest.mock.MagicMock()
+        opener.open.return_value.__enter__.return_value = BytesIO(b'{"answer":"It provides TUI, CLI, and APT. [S1]"}')
+        with patch.dict(os.environ, {"GNAI_TOKEN": "test-token"}, clear=False):
+            with patch.object(rag, "build_opener", return_value=opener):
+                answer = rag.generate_answer("Which methods?", sources, "gnai")
+        request = opener.open.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(request.full_url, rag.GNAI_CHAT_URL)
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+        self.assertIn("Which methods?", payload["question"])
+        self.assertIn("https://example.test/install#L1-L5", payload["question"])
+        self.assertIn("[S1]", answer)
+
+    def test_cloud_provider_requires_token_and_local_remains_default(self) -> None:
+        settings = {
+            "RAG_CHAT_BASE_URL": "http://127.0.0.1:8000/v1",
+            "RAG_CHAT_PROVIDER": "local",
+            "GNAI_TOKEN": "",
+        }
+        with patch.dict(os.environ, settings, clear=False):
+            self.assertEqual(rag.default_chat_provider(), "local")
+            self.assertEqual([provider["id"] for provider in rag.available_chat_providers()], ["local"])
+            with self.assertRaisesRegex(rag.RAGError, "GNAI_TOKEN"):
+                rag.resolve_chat_provider("gnai")
+
+    def test_cloud_option_is_visible_but_disabled_without_token(self) -> None:
+        settings = {
+            "RAG_CHAT_BASE_URL": "http://127.0.0.1:8000/v1",
+            "GNAI_TOKEN": "",
+        }
+        with patch.dict(os.environ, settings, clear=False):
+            options = {option["id"]: option for option in rag.chat_provider_options()}
+        self.assertTrue(options["local"]["enabled"])
+        self.assertFalse(options["gnai"]["enabled"])
+        self.assertIn("GNAI_TOKEN", options["gnai"]["label"])
+
+    def test_cloud_redirects_are_rejected(self) -> None:
+        handler = rag.RejectRedirectHandler()
+        request = Request(rag.GNAI_CHAT_URL)
+        self.assertIsNone(handler.redirect_request(request, None, 302, "Found", {}, "https://other.example.test/chat"))
 
 
 if __name__ == "__main__":

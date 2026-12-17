@@ -35,7 +35,8 @@ Options:
 
 Environment overrides:
   OLLAMA_IMAGE, OLLAMA_CONTAINER_NAME, OLLAMA_DATA_DIR
-  RAG_CHAT_MODEL, RAG_EMBEDDING_MODEL, RAG_DATA_DIR
+	RAG_CHAT_MODEL, RAG_EMBEDDING_MODEL, RAG_DATA_DIR, GNAI_TOKEN
+	RAG_CHAT_PROVIDER
 EOF
 }
 
@@ -183,13 +184,15 @@ python3 rag.py "${SYNC_ARGS[@]}"
 python3 -m unittest discover -s tests
 
 existing_status=""
+expected_gnai=0
+[[ -z "${GNAI_TOKEN:-}" ]] || expected_gnai=1
 if existing_status="$(curl --noproxy '*' --silent --show-error --fail --max-time 2 \
 	"http://127.0.0.1:${RAG_PORT}/api/status" 2>/dev/null)"; then
-	if printf '%s' "$existing_status" | python3 -c 'import json,sys; status=json.load(sys.stdin); sys.exit(0 if status.get("generation_configured") and status.get("embeddings_configured") else 1)'; then
+	if printf '%s' "$existing_status" | EXPECT_GNAI="$expected_gnai" python3 -c 'import json,os,sys; status=json.load(sys.stdin); providers={item.get("id"):item.get("enabled", True) for item in status.get("chat_providers", [])}; ok=status.get("generation_configured") and status.get("embeddings_configured") and (os.environ.get("EXPECT_GNAI") != "1" or providers.get("gnai") is True); sys.exit(0 if ok else 1)'; then
 		printf 'RAG app is already running with local models at http://127.0.0.1:%s\n' "$RAG_PORT"
 		exit 0
 	fi
-	fail "an RAG app is already responding on port ${RAG_PORT}; it was left untouched. Choose another port with --port."
+	fail "an RAG app is already responding on port ${RAG_PORT} without the requested configuration; it was left untouched. Stop it or choose another port with --port."
 fi
 
 if curl --noproxy '*' --silent --show-error --max-time 2 \

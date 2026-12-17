@@ -79,11 +79,24 @@
     .topbar {
       min-height: 64px;
       display: flex;
-      justify-content: flex-end;
+      justify-content: space-between;
       align-items: center;
       padding: 12px clamp(18px, 4vw, 58px);
       border-bottom: 1px solid var(--line);
     }
+    .top-controls { display: flex; align-items: center; gap: 10px; }
+    .provider-label { color: var(--muted); font-size: 12px; }
+    .provider-select {
+      min-height: 34px;
+      min-width: 130px;
+      padding: 5px 28px 5px 9px;
+      border: 1px solid #b9c9bf;
+      border-radius: 2px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12px;
+    }
+    .provider-select:disabled { color: var(--muted); background: #e9eee9; }
     .local-badge {
       display: inline-flex;
       align-items: center;
@@ -144,6 +157,7 @@
       .rail-section, .rail-foot { display: none; }
       .brand-mark { width: 34px; height: 34px; }
       .topbar { min-height: 48px; padding: 8px 18px; }
+      .provider-label { display: none; }
       .content { padding-top: 30px; }
       .composer-wrap { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
     }
@@ -165,10 +179,18 @@
         <div class="status-line"><span class="status-dot" id="status-dot"></span><span id="status-text">Checking local index...</span></div>
         <ul class="source-list" id="source-list" aria-label="Indexed sources"></ul>
       </section>
-      <div class="rail-foot">Sources stay on this machine. Model calls use loopback only.</div>
+      <div class="rail-foot">The index stays local. Cloud mode sends your question and retrieved excerpts to GNAI.</div>
     </aside>
     <main class="main">
-      <header class="topbar"><span class="local-badge">Local only</span></header>
+      <header class="topbar">
+        <span class="local-badge">Local index</span>
+        <div class="top-controls">
+          <label class="provider-label" for="provider-choice">Answer with</label>
+          <select class="provider-select" id="provider-choice" aria-label="Choose answer model" disabled>
+            <option>Checking...</option>
+          </select>
+        </div>
+      </header>
       <section class="content">
         <div class="intro">
           <div class="eyebrow">Open Edge Platform / Edge Pack</div>
@@ -189,6 +211,7 @@
           <textarea id="question" name="question" maxlength="2000" rows="2" placeholder="Ask a question about Edge Pack" aria-label="Question about Edge Pack" required></textarea>
           <button class="ask-button" id="ask-button" type="submit">Ask</button>
         </form>
+        <div class="composer-note" id="provider-disclosure" role="status">Checking model availability...</div>
         <div class="composer-note">Answers can be incomplete. Check the linked source, especially for development-version documentation.</div>
       </div>
     </main>
@@ -201,8 +224,10 @@
     const statusText = document.querySelector("#status-text");
     const statusDot = document.querySelector("#status-dot");
     const sourceList = document.querySelector("#source-list");
+    const providerChoice = document.querySelector("#provider-choice");
+    const providerDisclosure = document.querySelector("#provider-disclosure");
 
-    function addMessage(role, text, sources = []) {
+    function addMessage(role, text, sources = [], provider = "local") {
       const message = document.createElement("article");
       message.className = `message ${role}`;
       const mark = document.createElement("div");
@@ -212,7 +237,7 @@
       body.className = "message-body";
       const label = document.createElement("span");
       label.className = "message-label";
-      label.textContent = role === "user" ? "Question" : "Answer";
+      label.textContent = role === "user" ? "Question" : provider === "gnai" ? "GNAI cloud answer" : "Local model answer";
       const copy = document.createElement("div");
       copy.className = "answer-copy";
       copy.textContent = text;
@@ -271,6 +296,22 @@
           item.append(title, meta);
           sourceList.append(item);
         });
+        const providers = status.chat_providers || [];
+        providerChoice.replaceChildren();
+        providers.forEach((provider) => {
+          const option = document.createElement("option");
+          option.value = provider.id;
+          option.textContent = provider.label;
+          option.disabled = !provider.enabled;
+          providerChoice.append(option);
+        });
+        if (providers.some((provider) => provider.id === status.default_chat_provider)) {
+          providerChoice.value = status.default_chat_provider;
+        }
+        const enabledProviders = providers.filter((provider) => provider.enabled);
+        providerChoice.disabled = enabledProviders.length < 2;
+        askButton.disabled = enabledProviders.length === 0;
+        updateProviderDisclosure();
         if (!ready) {
           const note = document.createElement("div");
           note.className = "setup-note";
@@ -280,8 +321,20 @@
       } catch {
         statusDot.className = "status-dot warn";
         statusText.textContent = "Local service unavailable";
+        providerChoice.replaceChildren(new Option("Service unavailable", ""));
+        providerChoice.disabled = true;
+        askButton.disabled = true;
+        providerDisclosure.textContent = "The RAG service is unavailable.";
       }
     }
+
+    function updateProviderDisclosure() {
+      providerDisclosure.textContent = providerChoice.value === "gnai"
+        ? "Cloud mode sends your question and retrieved Edge Pack excerpts to GNAI. The bearer token stays on this server."
+        : "Local mode keeps your question and retrieved excerpts on this machine.";
+    }
+
+    providerChoice.addEventListener("change", updateProviderDisclosure);
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -295,11 +348,11 @@
         const response = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question }),
+          body: JSON.stringify({ question, provider: providerChoice.value }),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "The local request failed.");
-        addMessage("assistant", result.answer, result.sources);
+        addMessage("assistant", result.answer, result.sources, result.provider);
       } catch (error) {
         addMessage("assistant", error.message || "The local model could not answer this question.");
       } finally {
